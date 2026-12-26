@@ -57,3 +57,10 @@ logs
 
 # Legacy/Examples
 landingpage_example/
+
+# Generated, pinned book runtime assets (npm run prepare:book)
+public/recipe-book/paged.polyfill.js
+public/recipe-book/*.woff2
+public/recipe-book/*LICENSE*
+playwright-report/
+test-results/

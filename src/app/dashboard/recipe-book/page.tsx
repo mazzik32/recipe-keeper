@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Loader2, Download, BookOpen, Check } from "lucide-react";
+import { Loader2, BookOpen, Check, Eye } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,6 +12,9 @@ import { createClient } from "@/lib/supabase/client";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { translateCategoryName } from "@/lib/i18n";
 import { WhiskLoader } from "@/components/shared/WhiskLoader";
+import { BookPreview } from "@/components/recipe-book/BookPreview";
+import { generateRecipeBookHTML } from "@/lib/recipe-book/document";
+import type { BookOptions, BookRecipe } from "@/types/RecipeBook.types";
 import type { RecipeWithRelations } from "@/types/database.types";
 
 export default function RecipeBookPage() {
@@ -24,27 +27,49 @@ export default function RecipeBookPage() {
     locale === "de" ? "Familienrezepte" : "Family Recipes"
   );
   const [dedication, setDedication] = useState("");
+  const [paperSize, setPaperSize] = useState<"A4" | "Letter">("A4");
+  const [duplex, setDuplex] = useState(false);
+  const [photos, setPhotos] = useState<NonNullable<BookOptions["photos"]>>("all");
+  const [order, setOrder] = useState<"title" | "category">("title");
+  const [preview, setPreview] = useState<{ html: string; key: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const de = locale === "de";
+
+  // Settings changes invalidate the snapshot; a new preview uses the latest choices.
+  useEffect(() => { setPreview(null); }, [bookTitle, dedication, paperSize, duplex, photos, order, selectedRecipes, locale]);
 
   useEffect(() => {
+    let cancelled = false;
     async function loadRecipes() {
-      const supabase = createClient();
-      const { data: { user } } = await supabase.auth.getUser();
-
-      if (user) {
-        const { data } = await supabase
-          .from("recipes")
-          .select(`*, category:categories(*), images:recipe_images(*)`)
-          .eq("user_id", user.id)
-          .eq("is_archived", false)
-          .order("title");
-
-        setRecipes(data || []);
+      try {
+        const supabase = createClient();
+        const { data: { user }, error: authError } = await supabase.auth.getUser();
+        if (authError || !user) throw new Error(t.auth.sessionExpired);
+        const all: RecipeWithRelations[] = [];
+        const batchSize = 250;
+        for (let offset = 0; !cancelled; offset += batchSize) {
+          const { data, error: queryError } = await supabase
+            .from("recipes")
+            .select("*, category:categories(*), images:recipe_images(*)")
+            .eq("user_id", user.id)
+            .eq("is_archived", false)
+            .order("title")
+            .order("id")
+            .range(offset, offset + batchSize - 1);
+          if (queryError) throw queryError;
+          all.push(...(data || []));
+          if (!data || data.length < batchSize) break;
+        }
+        if (!cancelled) setRecipes(all);
+      } catch (error) {
+        if (!cancelled) setError(error instanceof Error ? error.message : t.errors.generic);
+      } finally {
+        if (!cancelled) setIsLoading(false);
       }
-      setIsLoading(false);
     }
-
     loadRecipes();
-  }, []);
+    return () => { cancelled = true; };
+  }, [t.auth.sessionExpired, t.errors.generic]);
 
   const toggleRecipe = (id: string) => {
     const newSelected = new Set(selectedRecipes);
@@ -68,6 +93,8 @@ export default function RecipeBookPage() {
     if (selectedRecipes.size === 0) return;
 
     setIsGenerating(true);
+    setError(null);
+    setPreview(null);
 
     try {
       const supabase = createClient();
@@ -77,57 +104,29 @@ export default function RecipeBookPage() {
         throw new Error(t.auth.sessionExpired);
       }
 
-      const { data: { session } } = await supabase.auth.getSession();
-
-      if (!session?.access_token) {
-        throw new Error(t.auth.sessionExpired);
+      // Small batches avoid URL length and API row limits when selecting the whole library.
+      const ids = Array.from(selectedRecipes);
+      const ordered: BookRecipe[] = [];
+      for (let offset = 0; offset < ids.length; offset += 50) {
+        const { data, error: queryError } = await supabase
+          .from("recipes")
+          .select("*, category:categories(*), ingredients:recipe_ingredients(*), steps:recipe_steps(*), images:recipe_images(*)")
+          .eq("user_id", user.id)
+          .in("id", ids.slice(offset, offset + 50));
+        if (queryError) throw queryError;
+        ordered.push(...(data || []).map(recipe => ({
+          ...recipe,
+          category: recipe.category ? { ...recipe.category, name: translateCategoryName(recipe.category.name, t) } : null,
+          images: [...recipe.images].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)),
+        })));
       }
-
-      const response = await fetch(
-        `${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/generate-pdf`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({
-            recipeIds: Array.from(selectedRecipes),
-            options: {
-              title: bookTitle,
-              dedication: dedication,
-              locale: locale,
-            },
-          }),
-        }
-      );
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => null);
-        throw new Error(errorData?.error || t.errors.generic);
-      }
-
-      const result = await response.json();
-
-      if (result.data?.html) {
-        const printWindow = window.open("", "_blank");
-        if (printWindow) {
-          printWindow.document.write(result.data.html);
-          printWindow.document.close();
-          printWindow.onload = () => {
-            setTimeout(() => {
-              printWindow.print();
-            }, 500);
-          };
-        } else {
-          alert(locale === "de"
-            ? "Bitte erlauben Sie Popups, um das Rezeptbuch zu erstellen."
-            : "Please allow popups to generate the recipe book.");
-        }
-      }
+      if (!ordered.length) throw new Error(t.recipes.noRecipes);
+      if (ordered.length !== selectedRecipes.size) throw new Error(de ? "Einige Rezepte sind nicht mehr verfügbar. Bitte lade die Seite neu." : "Some recipes are no longer available. Please reload the page.");
+      ordered.sort((a, b) => (order === "category" ? (a.category?.name || "").localeCompare(b.category?.name || "", locale) : 0) || a.title.localeCompare(b.title, locale));
+      setPreview({ html: generateRecipeBookHTML(ordered, { title: bookTitle, dedication, locale, paperSize, duplex, photos }), key: Date.now() });
     } catch (error) {
       console.error("Error generating PDF:", error);
-      alert(error instanceof Error ? error.message : t.errors.generic);
+      setError(error instanceof Error ? error.message : t.errors.generic);
     } finally {
       setIsGenerating(false);
     }
@@ -142,7 +141,7 @@ export default function RecipeBookPage() {
   }
 
   return (
-    <div className="max-w-4xl mx-auto">
+    <div className="max-w-6xl mx-auto">
       <div className="mb-8">
         <h1 className="font-display text-3xl text-warm-gray-700 mb-2">
           {t.recipeBook.title}
@@ -162,6 +161,7 @@ export default function RecipeBookPage() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
+              <fieldset disabled={isGenerating} className="space-y-4">
               <div className="space-y-2">
                 <Label htmlFor="title">{t.recipeBook.bookTitle}</Label>
                 <Input
@@ -182,6 +182,31 @@ export default function RecipeBookPage() {
                   className="border-warm-gray-200 min-h-[80px]"
                 />
               </div>
+              <div className="space-y-2">
+                <Label htmlFor="paper">{de ? "Papierformat" : "Paper size"}</Label>
+                <select id="paper" className="w-full rounded-md border border-warm-gray-200 bg-white p-2 text-sm" value={paperSize} onChange={e => setPaperSize(e.target.value as "A4" | "Letter")}><option>A4</option><option>Letter</option></select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="photos">{de ? "Fotos im gesamten Buch" : "Photos throughout the book"}</Label>
+                <select id="photos" className="w-full rounded-md border border-warm-gray-200 bg-white p-2 text-sm" value={photos} onChange={e => setPhotos(e.target.value as NonNullable<BookOptions["photos"]>)}>
+                  <option value="all">{de ? "Alle Fotos — automatisch anordnen" : "All photos — arrange automatically"}</option>
+                  <option value="hero">{de ? "Nur das Hauptfoto je Rezept" : "Main photo per recipe"}</option>
+                  <option value="none">{de ? "Ohne Fotos" : "No photos"}</option>
+                </select>
+                <p className="text-xs text-warm-gray-500">{de ? "Gilt für alle ausgewählten Rezepte. Lange Rezepte und zusätzliche Fotos erhalten automatisch weitere Seiten." : "Applies to every selected recipe. Long recipes and extra photos automatically get more pages."}</p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="order">{de ? "Reihenfolge" : "Recipe order"}</Label>
+                <select id="order" className="w-full rounded-md border border-warm-gray-200 bg-white p-2 text-sm" value={order} onChange={e => setOrder(e.target.value as "title" | "category")}>
+                  <option value="title">{de ? "Alphabetisch" : "Alphabetical"}</option>
+                  <option value="category">{de ? "Nach Kategorie, dann Titel" : "Category, then title"}</option>
+                </select>
+              </div>
+              <label className="flex items-start gap-2 text-sm text-warm-gray-600">
+                <Checkbox checked={duplex} onCheckedChange={value => setDuplex(value === true)} />
+                {de ? "Gespiegelte Ränder für ein gebundenes Buch" : "Mirrored margins for a bound book"}
+              </label>
+              </fieldset>
             </CardContent>
           </Card>
 
@@ -197,8 +222,8 @@ export default function RecipeBookPage() {
               </>
             ) : (
               <>
-                <Download className="w-4 h-4 mr-2" />
-                {t.recipeBook.generatePdf} ({selectedRecipes.size} {t.recipes.recipes.toLowerCase()})
+                <Eye className="w-4 h-4 mr-2" />
+                {de ? "Buchvorschau" : "Preview book"} ({selectedRecipes.size})
               </>
             )}
           </Button>
@@ -215,6 +240,7 @@ export default function RecipeBookPage() {
                 variant="ghost"
                 size="sm"
                 onClick={selectAll}
+                disabled={isGenerating}
                 className="text-peach-600"
               >
                 {selectedRecipes.size === recipes.length
@@ -239,6 +265,7 @@ export default function RecipeBookPage() {
                         }`}
                     >
                       <Checkbox
+                        disabled={isGenerating}
                         checked={selectedRecipes.has(recipe.id)}
                         onCheckedChange={() => toggleRecipe(recipe.id)}
                         className="border-warm-gray-300 data-[state=checked]:bg-peach-400 data-[state=checked]:border-peach-400"
@@ -264,6 +291,8 @@ export default function RecipeBookPage() {
           </Card>
         </div>
       </div>
+      {error && <p role="alert" className="mt-4 text-red-700">{error}</p>}
+      {preview && <BookPreview key={preview.key} html={preview.html} locale={locale} onClose={() => setPreview(null)} />}
     </div>
   );
 }
