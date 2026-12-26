@@ -1,4 +1,6 @@
 name = "image-optimizer"
+workers_dev = false   # 2026-12-21: workers.dev ohne Anmeldung offen, abgeschaltet
+preview_urls = false
 main = "src/index.ts"
 compatibility_date = "2024-01-01"
 account_id = "9897dff4b8c0981dff42b5dc2b97e04f"
