@@ -86,6 +86,31 @@ test('long recipes retain every step and photo across clean continuation pages',
   await page.locator('.pagedjs_page').nth(3).screenshot({ path: info.outputPath('long-continuation.png') });
 });
 
+test('photos sit beside the text and extra photos share a row', async ({ page }, info) => {
+  const steps = short.steps!.concat(short.steps!).map((step, i) => ({ ...step, step_number: i + 1, image_url: photo }));
+  await preview(page, [{ ...short, steps, images: [0, 1, 2].map(i => ({ image_url: photo, is_primary: i === 0 })) }]);
+  // Four illustrated steps and two extra photos used to need four pages.
+  expect(await page.locator('.pagedjs_page:has(.recipe)').count()).toBeLessThanOrEqual(2);
+  const layout = await page.evaluate(() => {
+    const box = (element: Element) => element.getBoundingClientRect();
+    const steps = Array.from(document.querySelectorAll('#book-output .step')).map(step => ({ photo: box(step.querySelector('img')!), text: box(step.querySelector('.step-number')!), step: box(step) }));
+    const hero = box(document.querySelector('#book-output .hero img')!), title = box(document.querySelector('#book-output .recipe-heading h2')!);
+    return {
+      stepPhotosRight: steps.every(({ photo, text }) => photo.left > text.right && photo.top < text.bottom),
+      stepPhotosInside: steps.every(({ photo, step }) => photo.bottom <= step.bottom + 1),
+      heroRight: hero.left >= title.right && hero.top < title.bottom,
+      galleryTops: Array.from(document.querySelectorAll('#book-output .gallery-photo img')).map(img => Math.round(box(img).top)),
+      bodySize: getComputedStyle(document.querySelector('#book-output .step-text')!).fontSize,
+    };
+  });
+  expect(layout).toMatchObject({ stepPhotosRight: true, stepPhotosInside: true, heroRight: true });
+  expect(layout.galleryTops).toHaveLength(2);
+  expect(new Set(layout.galleryTops).size).toBe(1);
+  expect(parseFloat(layout.bodySize)).toBeCloseTo(11 * 96 / 72, 1);
+  await assertContained(page);
+  await page.locator('.pagedjs_page').nth(2).screenshot({ path: info.outputPath('photos-beside-text.png') });
+});
+
 test('a step longer than a page continues without losing text', async ({ page }) => {
   const instruction = Array.from({ length: 80 }, (_, i) => `Paragraph ${i}: Fold the dough gently and leave it to rest for twenty minutes.`).join('\n\n');
   await preview(page, [{ ...short, steps: [{ step_number: 1, instruction }] }], { paperSize: 'Letter', locale: 'de' });
@@ -140,7 +165,7 @@ test('sandboxed mobile preview loads under the app CSP and prints only on reques
 });
 
 test('a single unbroken paragraph and very long titles cannot overflow', async ({ page }, info) => {
-  await preview(page, [{ ...short, title: 'A very special family recipe '.repeat(12), steps: [{ step_number: 1, instruction: 'Fold the dough and allow it to rest until it has doubled in size. '.repeat(150) }] }]);
+  await preview(page, [{ ...short, title: 'A very special family recipe '.repeat(12), steps: [{ step_number: 1, instruction: 'Fold the dough and allow it to rest until it has doubled in size. '.repeat(150), image_url: photo }] }]);
   await page.locator('.pagedjs_page').nth(4).screenshot({ path: info.outputPath('oversized-paragraph.png') });
   await assertContained(page);
   const rendered = await page.locator('#book-output').innerText();

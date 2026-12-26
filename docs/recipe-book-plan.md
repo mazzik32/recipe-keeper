@@ -5,8 +5,9 @@
 - Self-hosted, pinned Paged.js runtime and fonts; no external CDN required.
 - A4 / Letter, optional mirrored binding margins, selectable recipe order and photographs.
 - Measure actual content after fonts/images load. Use two columns only if the opening recipe fits; otherwise use a linear continuation layout with ingredients in compact columns.
+- Compare layout variants per recipe (main photo size, spacing) and use the most generous one with the fewest pages.
 - Keep ordinary steps, headings and figures together. Allow oversized text blocks to split; never shrink body text to force a fit.
-- Keep process images by their steps. Put secondary photographs in a captioned gallery after the method. Preserve complete images by default.
+- Place the main photo beside the title and process images to the right of their step text. Panoramas keep the full width. Put secondary photographs side by side in a captioned gallery after the method. Preserve complete images by default.
 - Paginated preview, real contents page references, running titles and page numbers; print only when ready.
 - Fixtures and browser/PDF checks covering long text, image counts, absent/broken images, long headings, German and multipage contents.
 

@@ -19,6 +19,7 @@
       try {
         await deadline(img.decode(), 15000);
         if (!img.naturalWidth) throw new Error('Empty image');
+        img.dataset.ratio = String(img.naturalWidth / img.naturalHeight);
       } catch {
         missingImages++;
         const placeholder = document.createElement('div');
@@ -33,23 +34,100 @@
     measure.id = 'measurement';
     document.body.append(measure);
     const pageHeight = Number(document.body.dataset.contentHeight) * 96 / 25.4;
+    const contentWidth = Number(document.body.dataset.contentWidth);
+    const ratioOf = figure => Number(figure.querySelector('img')?.dataset.ratio) || 1.5;
+    // Give each figure the exact size of its complete photo (mm), so no empty frame remains.
+    const sizeFigure = (figure, maxWidth, maxHeight) => {
+      const ratio = ratioOf(figure);
+      figure.style.width = `${Math.min(maxWidth, maxHeight * ratio).toFixed(2)}mm`;
+      const img = figure.querySelector('img');
+      if (img) img.style.aspectRatio = String(ratio);
+    };
+    // Title and photo share the opening. Panoramas and very long titles stay stacked.
+    const placeHero = (sample, small) => {
+      const opening = sample.querySelector('.opening');
+      const hero = opening.querySelector('.hero');
+      if (!hero) return;
+      sizeFigure(hero, contentWidth, small ? 40 : 58);
+      const stacked = opening.getBoundingClientRect().height;
+      if (ratioOf(hero) > 2.2) return;
+      opening.classList.add('side');
+      sizeFigure(hero, small ? 48 : 68, small ? 48 : 72);
+      if (opening.getBoundingClientRect().height <= stacked) return;
+      opening.classList.remove('side');
+      sizeFigure(hero, contentWidth, small ? 40 : 58);
+    };
+    // Fill the page width with rows of complete photos of equal height.
+    const arrangeGallery = gallery => {
+      const gap = 6;
+      let maxHeight = 62;
+      let row = [];
+      const flush = height => {
+        const element = document.createElement('div');
+        element.className = 'gallery-row';
+        row[0].before(element);
+        for (const figure of row) sizeFigure(figure, contentWidth, height);
+        element.append(...row);
+        row = [];
+      };
+      for (const figure of Array.from(gallery.querySelectorAll('.gallery-photo'))) {
+        row.push(figure);
+        const height = (contentWidth - gap * (row.length - 1)) / row.reduce((sum, item) => sum + ratioOf(item), 0);
+        if (height > maxHeight) continue;
+        flush(height);
+        // A shorter last row keeps the same photo height as the row above.
+        maxHeight = height;
+      }
+      if (row.length) flush(maxHeight);
+    };
     for (const recipe of source.querySelectorAll('.recipe')) {
       const sample = recipe.cloneNode(true);
-      const gallery = sample.querySelector('.gallery');
-      gallery?.remove();
       measure.replaceChildren(sample);
-      sample.className = 'recipe compact';
+      const gallery = sample.querySelector('.gallery');
+      if (gallery) arrangeGallery(gallery);
       // Leave headroom for subpixel differences in the paged renderer.
-      const fits = () => sample.getBoundingClientRect().height < pageHeight - 24;
-      if (!fits()) sample.classList.add('small-hero');
-      if (!fits()) {
-        sample.className = 'recipe flowing';
-        const ingredients = sample.querySelector('.ingredients');
-        if (ingredients && ingredients.getBoundingClientRect().bottom - sample.getBoundingClientRect().top > pageHeight - 24) sample.classList.add('small-hero');
+      const limit = pageHeight - 24;
+      const arrange = ({ layout, smallHero, tight }) => {
+        sample.className = `recipe ${layout}${tight ? ' tight' : ''}`;
+        sample.querySelector('.opening').classList.remove('side');
+        const [width, height] = layout === 'compact' ? [36, 34] : tight ? [40, 34] : [46, 40];
+        for (const photo of sample.querySelectorAll('.process-photo')) sizeFigure(photo, width, height);
+        placeHero(sample, smallHero);
+      };
+      // Estimate the page count by moving each unbreakable block that would cross a page end.
+      const countPages = () => {
+        const top = sample.getBoundingClientRect().top;
+        // The two-column layout is only meant for recipes that fit on one page.
+        const body = sample.querySelector('.notes') || sample.querySelector('.recipe-body');
+        if (sample.classList.contains('compact') && body.getBoundingClientRect().bottom - top > limit) return Infinity;
+        let pages = 1, pageTop = top;
+        for (const block of sample.querySelectorAll('.opening, .ingredients, .step, .notes, .gallery-row')) {
+          const box = block.getBoundingClientRect();
+          if (box.bottom - pageTop <= limit) continue;
+          const heading = block.previousElementSibling;
+          pages++;
+          pageTop = block.matches('.ingredients') || box.height > limit * 0.7 ? pageTop + limit
+            : heading?.tagName === 'H3' ? heading.getBoundingClientRect().top : box.top;
+          while (box.bottom - pageTop > limit) { pages++; pageTop += limit; }
+        }
+        return pages;
+      };
+      // Most generous variant first; a denser one is used only when it saves a page.
+      let chosen = null;
+      for (const variant of [
+        { layout: 'compact' }, { layout: 'compact', smallHero: true },
+        { layout: 'flowing' }, { layout: 'flowing', smallHero: true },
+        { layout: 'compact', smallHero: true, tight: true },
+        { layout: 'flowing', tight: true }, { layout: 'flowing', smallHero: true, tight: true },
+      ]) {
+        arrange(variant);
+        const pages = countPages();
+        if (!chosen || pages < chosen.pages) chosen = { variant, pages };
+        if (pages === 1) break;
       }
-      if (gallery) sample.append(gallery);
+      arrange(chosen.variant);
       // Keep normal blocks together, but let genuinely oversized content continue.
-      for (const block of sample.querySelectorAll('.step, .recipe-heading, .ingredients li, figure')) {
+      for (const block of sample.querySelectorAll('.step, .opening, .recipe-heading, .notes, .ingredients li, figure')) {
         if (block.getBoundingClientRect().height > pageHeight * 0.7) block.classList.add('splittable');
       }
       // Paged.js can mis-fragment a single huge paragraph into an off-page column.

@@ -65,6 +65,7 @@ export function generateRecipeBookHTML(recipes: BookRecipe[], options: BookOptio
       recipe.cook_time_minutes != null ? `${t.cook} ${recipe.cook_time_minutes} min` : ""
     ].filter(Boolean);
     return `<article class="recipe flowing" data-recipe="${index}">
+      <div class="opening"><div class="opening-text">
       <header class="recipe-heading" id="recipe-${index}">
         <p class="eyebrow">${escapeHTML(recipe.category?.name || t.collection)}</p>
         <h2>${escapeHTML(recipe.title)}</h2>
@@ -72,10 +73,10 @@ export function generateRecipeBookHTML(recipes: BookRecipe[], options: BookOptio
       </header>
       ${recipe.description ? `<p class="description">${escapeHTML(recipe.description)}</p>` : ""}
       ${meta.length ? `<p class="meta">${meta.map(escapeHTML).join(" &nbsp; · &nbsp; ")}</p>` : ""}
-      ${photos !== "none" && hero ? figure(hero.image_url, hero.caption, "hero", recipe.title) : ""}
+      </div>${photos !== "none" && hero ? figure(hero.image_url, hero.caption, "hero", recipe.title) : ""}</div>
       <div class="recipe-body">
         ${ingredients.length ? `<section class="ingredients"><h3>${t.ingredients}</h3><ul>${ingredients.map(ing => `<li><span class="amount">${ing.quantity != null ? escapeHTML(new Intl.NumberFormat(de ? "de-DE" : "en-US", { maximumFractionDigits: 3 }).format(ing.quantity)) : ""} ${escapeHTML(ing.unit)}</span> ${escapeHTML(ing.name)}${ing.notes ? `<span class="ingredient-note">${escapeHTML(ing.notes)}</span>` : ""}</li>`).join("")}</ul></section>` : ""}
-        <section class="method"><h3>${t.method}</h3>${steps.map(step => `<div class="step">${paragraphs(step.instruction, `<span class="step-number">${step.step_number}.</span> `)}${step.timer_minutes ? `<p class="timer">${step.timer_minutes} min</p>` : ""}${photos === "all" && step.image_url ? figure(step.image_url, null, "process-photo", `${recipe.title} — ${step.step_number}`) : ""}</div>`).join("")}</section>
+        <section class="method"><h3>${t.method}</h3>${steps.map(step => `<div class="step${photos === "all" && step.image_url ? " with-photo" : ""}">${photos === "all" && step.image_url ? figure(step.image_url, null, "process-photo", `${recipe.title} — ${step.step_number}`) : ""}${paragraphs(step.instruction, `<span class="step-number">${step.step_number}.</span> `)}${step.timer_minutes ? `<p class="timer">${step.timer_minutes} min</p>` : ""}</div>`).join("")}</section>
       </div>
       ${recipe.notes ? `<section class="notes"><h3>${t.notes}</h3><p>${escapeHTML(recipe.notes)}</p></section>` : ""}
       ${photos === "all" && extra.length ? `<section class="gallery"><h3>${t.gallery}</h3>${extra.map(img => figure(img.image_url, img.caption, "gallery-photo", recipe.title)).join("")}</section>` : ""}
@@ -111,16 +112,19 @@ p { white-space: pre-line; }
 .toc a { display: block; color: inherit; text-decoration: none; padding-right: 14mm; position: relative; }
 .toc-page-number { position: absolute; right: 0; top: 0; font-variant-numeric: tabular-nums; }
 .recipe { break-before: page; }
+.opening { break-inside: avoid; }
+.opening.side { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 9mm; align-items: start; }
+.opening.side h2 { font-size: 24pt; }
+.opening.side .meta, .opening-text:last-child .meta { margin-bottom: 0; }
 .recipe-heading { break-inside: avoid; break-after: avoid; }
 .source { color: #896045; font-size: 10pt; }
 .description { margin: 4mm 0; color: #66594f; }
 .meta { font-size: 9pt; margin: 5mm 0 6mm; padding: 3mm 0; border-top: .2mm solid #d6c7bb; border-bottom: .2mm solid #d6c7bb; break-inside: avoid; }
 figure { break-inside: avoid; margin-bottom: 6mm; }
+/* runtime.js sets each figure width and image aspect ratio from the real photo. */
 img { display: block; width: 100%; object-fit: contain; }
-.hero img { height: 58mm; }
-.compact .hero img { height: 68mm; }
-.small-hero .hero img { height: 44mm; }
-.flowing.small-hero .hero img { height: 34mm; }
+.hero { margin: 0 auto; }
+.opening.side .hero { margin: 1.5mm 0 0; }
 figcaption { margin-top: 2mm; font-size: 9pt; color: #77695e; }
 .recipe-body { margin-top: 7mm; }
 .compact .recipe-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr); gap: 9mm; }
@@ -136,12 +140,22 @@ figcaption { margin-top: 2mm; font-size: 9pt; color: #77695e; }
 .step-text + .step-text { margin-top: 3mm; }
 .step-number { color: #966448; font-weight: 600; margin-right: 1mm; }
 .timer { font-size: 9pt; color: #77695e; margin-top: 1.5mm; }
-.process-photo { margin: 3mm 0 0; }
-.process-photo img { height: 48mm; }
-.notes { margin-top: 7mm; padding-top: 5mm; border-top: .3mm solid #d89b7b; }
+.step.with-photo { display: flow-root; }
+.process-photo { float: right; margin: 1mm 0 2mm 7mm; }
+.notes { margin-top: 7mm; padding-top: 5mm; border-top: .3mm solid #d89b7b; break-inside: avoid; }
 .notes p { color: #66594f; }
 .gallery { margin-top: 9mm; }
-.gallery-photo img { height: 75mm; }
+.gallery-row { display: flex; gap: 6mm; align-items: flex-start; break-inside: avoid; margin-bottom: 6mm; }
+.gallery-photo { flex: none; margin: 0; }
+/* Closer spacing, used only when it saves a page. The text size never changes. */
+.tight h3 { margin-bottom: 2.5mm; }
+.tight .meta { margin-top: 3mm; padding: 2mm 0; }
+.tight .recipe-body { margin-top: 5mm; }
+.tight .ingredients { margin-bottom: 5mm; }
+.tight .ingredients li { padding: .8mm 0; }
+.tight .step { margin-bottom: 3.5mm; }
+.tight .notes { margin-top: 5mm; padding-top: 3.5mm; }
+.tight .gallery { margin-top: 6mm; }
 .splittable { break-inside: auto !important; }
 .pagedjs_margin-top-center .pagedjs_margin-content { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .continuation-title::after { content: none !important; }
