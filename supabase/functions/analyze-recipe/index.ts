@@ -3,6 +3,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import { corsHeaders } from "../_shared/cors.ts";
 
 const OPENAI_API_KEY = Deno.env.get("OPENAI_API_KEY");
+const OPENAI_VISION_MODEL = Deno.env.get("OPENAI_VISION_MODEL") || "gpt-5.2";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 
@@ -196,7 +197,9 @@ Important guidelines:
         Authorization: `Bearer ${OPENAI_API_KEY}`,
       },
       body: JSON.stringify({
-        model: "gpt-5.2-chat-latest",
+        // "gpt-5.2-chat-latest" was retired by OpenAI (model_not_found), which broke every scan.
+        // OPENAI_VISION_MODEL lets us swap the model via a secret without a code change.
+        model: OPENAI_VISION_MODEL,
         instructions: systemPrompt,
         input: [
           {
