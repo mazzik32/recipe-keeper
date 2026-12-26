@@ -10,7 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { createClient } from "@/lib/supabase/client";
 import { useLanguage } from "@/contexts/LanguageContext";
-import { translateCategoryName } from "@/lib/i18n";
+import { getTranslations, localeNames, locales, translateCategoryName, type Locale } from "@/lib/i18n";
 import { WhiskLoader } from "@/components/shared/WhiskLoader";
 import { BookPreview } from "@/components/recipe-book/BookPreview";
 import { generateRecipeBookHTML } from "@/lib/recipe-book/document";
@@ -23,9 +23,12 @@ export default function RecipeBookPage() {
   const [selectedRecipes, setSelectedRecipes] = useState<Set<string>>(new Set());
   const [isLoading, setIsLoading] = useState(true);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [bookTitle, setBookTitle] = useState(
-    locale === "de" ? "Familienrezepte" : "Family Recipes"
-  );
+  // Until the user chooses, the book follows the app language and uses that language's default title.
+  const [chosenLanguage, setChosenLanguage] = useState<Locale | null>(null);
+  const [customTitle, setCustomTitle] = useState<string | null>(null);
+  const bookLanguage = chosenLanguage ?? locale;
+  const bookText = getTranslations(bookLanguage);
+  const bookTitle = customTitle ?? (bookLanguage === "de" ? "Familienrezepte" : "Family Recipes");
   const [dedication, setDedication] = useState("");
   const [paperSize, setPaperSize] = useState<"A4" | "Letter">("A4");
   const [duplex, setDuplex] = useState(false);
@@ -36,7 +39,7 @@ export default function RecipeBookPage() {
   const de = locale === "de";
 
   // Settings changes invalidate the snapshot; a new preview uses the latest choices.
-  useEffect(() => { setPreview(null); }, [bookTitle, dedication, paperSize, duplex, photos, order, selectedRecipes, locale]);
+  useEffect(() => { setPreview(null); }, [bookTitle, dedication, paperSize, duplex, photos, order, selectedRecipes, locale, bookLanguage]);
 
   useEffect(() => {
     let cancelled = false;
@@ -116,14 +119,14 @@ export default function RecipeBookPage() {
         if (queryError) throw queryError;
         ordered.push(...(data || []).map(recipe => ({
           ...recipe,
-          category: recipe.category ? { ...recipe.category, name: translateCategoryName(recipe.category.name, t) } : null,
+          category: recipe.category ? { ...recipe.category, name: translateCategoryName(recipe.category.name, bookText) } : null,
           images: [...recipe.images].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)),
         })));
       }
       if (!ordered.length) throw new Error(t.recipes.noRecipes);
       if (ordered.length !== selectedRecipes.size) throw new Error(de ? "Einige Rezepte sind nicht mehr verfügbar. Bitte lade die Seite neu." : "Some recipes are no longer available. Please reload the page.");
-      ordered.sort((a, b) => (order === "category" ? (a.category?.name || "").localeCompare(b.category?.name || "", locale) : 0) || a.title.localeCompare(b.title, locale));
-      setPreview({ html: generateRecipeBookHTML(ordered, { title: bookTitle, dedication, locale, paperSize, duplex, photos }), key: Date.now() });
+      ordered.sort((a, b) => (order === "category" ? (a.category?.name || "").localeCompare(b.category?.name || "", bookLanguage) : 0) || a.title.localeCompare(b.title, bookLanguage));
+      setPreview({ html: generateRecipeBookHTML(ordered, { title: bookTitle, dedication, locale: bookLanguage, paperSize, duplex, photos }), key: Date.now() });
     } catch (error) {
       console.error("Error generating PDF:", error);
       setError(error instanceof Error ? error.message : t.errors.generic);
@@ -167,7 +170,7 @@ export default function RecipeBookPage() {
                 <Input
                   id="title"
                   value={bookTitle}
-                  onChange={(e) => setBookTitle(e.target.value)}
+                  onChange={(e) => setCustomTitle(e.target.value)}
                   placeholder={t.recipeBook.bookTitlePlaceholder}
                   className="border-warm-gray-200"
                 />
@@ -181,6 +184,13 @@ export default function RecipeBookPage() {
                   placeholder={t.recipeBook.dedicationPlaceholder}
                   className="border-warm-gray-200 min-h-[80px]"
                 />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="language">{de ? "Sprache im Buch" : "Book language"}</Label>
+                <select id="language" className="w-full rounded-md border border-warm-gray-200 bg-white p-2 text-sm" value={bookLanguage} onChange={e => setChosenLanguage(e.target.value as Locale)}>
+                  {locales.map(language => <option key={language} value={language}>{localeNames[language]}</option>)}
+                </select>
+                <p className="text-xs text-warm-gray-500">{de ? "Für Überschriften wie «Zutaten» und «Zubereitung». Deine Rezepte werden nicht übersetzt." : "For headings such as “Ingredients” and “Method”. Your recipes are not translated."}</p>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="paper">{de ? "Papierformat" : "Paper size"}</Label>

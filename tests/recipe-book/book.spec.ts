@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { generateRecipeBookHTML } from '../../src/lib/recipe-book/document';
+import { formatAmount, groupIngredients } from '../../supabase/functions/_shared/recipe-book';
 import type { BookRecipe, BookOptions } from '../../src/types/RecipeBook.types';
 
 const photo = 'http://127.0.0.1:4178/assets/hero-image.jpeg';
@@ -109,6 +110,59 @@ test('photos sit beside the text and extra photos share a row', async ({ page },
   expect(parseFloat(layout.bodySize)).toBeCloseTo(11 * 96 / 72, 1);
   await assertContained(page);
   await page.locator('.pagedjs_page').nth(2).screenshot({ path: info.outputPath('photos-beside-text.png') });
+});
+
+const pieIngredients = [
+  [375, 'g', 'Mehl', 'für den Teig'], [0.25, 'TL', 'Salz', 'für den Teig'], [1, 'Stück', 'Eigelb', 'für den Teig'],
+  [7, 'Stück', 'Boskop Äpfel', 'für die Füllung'], [2, 'EL', 'Butter', 'optional, für die Füllung'], [1, 'Prise', 'Zimt', 'fein gemahlen'],
+].map(([quantity, unit, name, notes], order_index) => ({ quantity, unit, name, notes, order_index })) as NonNullable<BookRecipe['ingredients']>;
+
+test('ingredients are grouped by purpose and quantities read naturally', () => {
+  const groups = groupIngredients(pieIngredients).map(group => [group.title, ...group.items.map(({ ingredient, note }) => `${ingredient.name}|${note}`)]);
+  expect(groups).toEqual([
+    ['', 'Zimt|fein gemahlen'],
+    ['Für den Teig', 'Mehl|', 'Salz|', 'Eigelb|'],
+    ['Für die Füllung', 'Boskop Äpfel|', 'Butter|optional'],
+  ]);
+  // A repeated preparation note, or a purpose used only once, does not become a heading.
+  const plain = ['fein gehackt', 'fein gehackt', 'für die Form'].map((notes, order_index) => ({ name: `Zutat ${order_index}`, notes, order_index }));
+  expect(groupIngredients(plain)).toEqual([{ title: '', items: plain.map(ingredient => ({ ingredient, note: ingredient.notes })) }]);
+
+  const amount = (quantity: number | null, unit: string | null, name = 'Salz', locale: 'de' | 'en' = 'de') => formatAmount({ quantity, unit, name }, locale);
+  expect([amount(0.25, 'TL'), amount(1.5, 'dl'), amount(0.333, 'cup'), amount(2, null), amount(null, 'Prise'), amount(0, 'g')]).toEqual(['¼ TL', '1½ dl', '⅓ cup', '2', 'Prise', '0 g']);
+  expect([amount(2.5, 'g'), amount(2.5, 'g', 'salt', 'en'), amount(0.2, 'l')]).toEqual(['2,5 g', '2.5 g', '0,2 l']);
+  expect([amount(1, 'Stück', 'Eigelb'), amount(3, 'pieces', 'apples', 'en'), amount(1, 'Stück', 'Ingwer')]).toEqual(['1', '3', '1 Stück']);
+});
+
+test('the book language sets the headings, and one time value joins the source', async ({ page }) => {
+  await preview(page, [{ ...short, title: 'Apfelkuchen', source: 'Betty Bossi', servings: null, prep_time_minutes: null, cook_time_minutes: 35, ingredients: pieIngredients }, short], { locale: 'de' });
+  const first = page.locator('#book-output [data-recipe="0"]');
+  await expect(first.locator('.source')).toHaveText('Von Betty Bossi · Kochzeit 35 min');
+  await expect(first.locator('.meta')).toHaveCount(0);
+  await expect(first.locator('h4')).toHaveText(['Für den Teig', 'Für die Füllung']);
+  await expect(first.locator('.ingredients')).not.toContainText('für den Teig');
+  await expect(page.locator('#book-output [data-recipe="1"] .meta')).toHaveCount(1);
+  await expect(first.locator('.method h3')).toHaveText('Zubereitung');
+  await assertContained(page);
+});
+
+test('long ingredient groups split across pages without losing an ingredient, also in a narrow window', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  const ingredients = Array.from({ length: 64 }, (_, i) => ({ name: `Zutat${i + 1}x`, quantity: i + 1, unit: 'g', order_index: i, notes: `für ${['den Teig', 'die Füllung', 'den Guss'][Math.floor(i / 22)]}` }));
+  await preview(page, [{ ...short, ingredients }], { locale: 'de' });
+  const text = await page.locator('#book-output .ingredients').allInnerTexts();
+  for (let i = 1; i <= 64; i++) expect(text.join(' ')).toContain(`Zutat${i}x`);
+  await assertContained(page);
+  // The shrunken preview ends with its last page and does not scroll sideways.
+  const scroll = await page.evaluate(() => ({ sideways: document.documentElement.scrollWidth - innerWidth, below: document.documentElement.scrollHeight - scrollY - Array.from(document.querySelectorAll('.pagedjs_page')).pop()!.getBoundingClientRect().bottom }));
+  expect(scroll.sideways).toBeLessThanOrEqual(2);
+  expect(scroll.below).toBeLessThan(40);
+  // Printing ignores the preview size: full-size pages, one sheet each.
+  const pages = await page.locator('.pagedjs_page').count();
+  const pdf = (await page.pdf({ preferCSSPageSize: true })).toString('latin1');
+  expect(pdf.match(/\/Type \/Page\b(?!s)/g)).toHaveLength(pages);
+  await page.emulateMedia({ media: 'print' });
+  expect(await page.locator('.pagedjs_page').first().evaluate(element => Math.round(element.getBoundingClientRect().width))).toBe(794);
 });
 
 test('a step longer than a page continues without losing text', async ({ page }) => {

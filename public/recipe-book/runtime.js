@@ -43,19 +43,37 @@
       const img = figure.querySelector('img');
       if (img) img.style.aspectRatio = String(ratio);
     };
-    // Title and photo share the opening. Panoramas and very long titles stay stacked.
+    // Try the photo beside title and text, beside the text only, and across the page, in
+    // several sizes. Keep the version with the smallest page area not covered by the photo:
+    // there the photo is about as high as the text next to it. Panoramas stay wide.
     const placeHero = (sample, small) => {
       const opening = sample.querySelector('.opening');
+      opening.classList.remove('side', 'under');
       const hero = opening.querySelector('.hero');
       if (!hero) return;
-      sizeFigure(hero, contentWidth, small ? 40 : 58);
-      const stacked = opening.getBoundingClientRect().height;
-      if (ratioOf(hero) > 2.2) return;
-      opening.classList.add('side');
-      sizeFigure(hero, small ? 48 : 68, small ? 48 : 72);
-      if (opening.getBoundingClientRect().height <= stacked) return;
-      opening.classList.remove('side');
-      sizeFigure(hero, contentWidth, small ? 40 : 58);
+      const placements = [['', contentWidth, small ? 40 : 58]];
+      if (ratioOf(hero) <= 2.2) placements.unshift(
+        ...(small ? [48] : [60, 68, 76, 84, 92]).map(width => ['side', width, small ? 48 : 72]),
+        ...(small ? [64] : [76, 84, 92]).map(width => ['under', width, small ? 42 : 62]));
+      const place = ([name, width, height]) => {
+        opening.classList.remove('side', 'under');
+        if (name) opening.classList.add(name);
+        sizeFigure(hero, width, height);
+        const photo = hero.getBoundingClientRect();
+        return opening.getBoundingClientRect().height * opening.offsetWidth - photo.width * photo.height;
+      };
+      const areas = placements.map(place);
+      place(placements[areas.indexOf(Math.min(...areas))]);
+    };
+    // Keep each ingredient group in one column, unless that wastes much height or the list
+    // does not fit on the opening page.
+    const placeGroups = (sample, limit) => {
+      const groups = sample.querySelector('.ingredient-groups');
+      if (!groups) return;
+      const height = whole => { groups.classList.toggle('whole-groups', whole); return groups.getBoundingClientRect().height; };
+      if (height(true) > height(false) * 1.3) return;
+      height(true);
+      if (groups.getBoundingClientRect().bottom - sample.getBoundingClientRect().top > limit) height(false);
     };
     // Fill the page width with rows of complete photos of equal height.
     const arrangeGallery = gallery => {
@@ -89,10 +107,10 @@
       const limit = pageHeight - 24;
       const arrange = ({ layout, smallHero, tight }) => {
         sample.className = `recipe ${layout}${tight ? ' tight' : ''}`;
-        sample.querySelector('.opening').classList.remove('side');
         const [width, height] = layout === 'compact' ? [36, 34] : tight ? [40, 34] : [46, 40];
         for (const photo of sample.querySelectorAll('.process-photo')) sizeFigure(photo, width, height);
         placeHero(sample, smallHero);
+        placeGroups(sample, limit);
       };
       // Estimate the page count by moving each unbreakable block that would cross a page end.
       const countPages = () => {
@@ -214,7 +232,18 @@
     }
     const fitPreview = () => {
       const pageWidth = pages[0]?.offsetWidth || 794;
-      output.style.zoom = String(Math.min(1, Math.max(0.2, (window.innerWidth - 24) / pageWidth)));
+      const available = document.documentElement.clientWidth;
+      const scale = Math.min(1, Math.max(0.2, (available - 24) / pageWidth));
+      output.removeAttribute('style');
+      if (scale === 1) return;
+      // Shrink the finished pages like a picture. CSS zoom would lay the text out again with
+      // rounded line heights, which can push the last lines of a full page out of view.
+      const height = output.offsetHeight;
+      output.style.width = `${pageWidth}px`;
+      output.style.transformOrigin = '0 0';
+      output.style.transform = `scale(${scale})`;
+      output.style.marginLeft = `${(available - pageWidth * scale) / 2}px`;
+      output.style.height = `${height * scale}px`;
     };
     fitPreview();
     window.addEventListener('resize', fitPreview);

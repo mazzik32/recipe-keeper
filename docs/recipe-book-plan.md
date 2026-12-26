@@ -7,6 +7,8 @@
 - Measure actual content after fonts/images load. Use two columns only if the opening recipe fits; otherwise use a linear continuation layout with ingredients in compact columns.
 - Compare layout variants per recipe (main photo size, spacing) and use the most generous one with the fewest pages.
 - Keep ordinary steps, headings and figures together. Allow oversized text blocks to split; never shrink body text to force a fit.
+- Group ingredients by a repeated purpose note ("für den Teig"), print common fractions, and drop the unit "piece" where the ingredient can be counted. Only the book changes, never the stored recipe.
+- The book language sets headings, category names and number format. It follows the app language until the user chooses.
 - Place the main photo beside the title and process images to the right of their step text. Panoramas keep the full width. Put secondary photographs side by side in a captioned gallery after the method. Preserve complete images by default.
 - Paginated preview, real contents page references, running titles and page numbers; print only when ready.
 - Fixtures and browser/PDF checks covering long text, image counts, absent/broken images, long headings, German and multipage contents.

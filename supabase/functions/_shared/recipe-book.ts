@@ -34,6 +34,47 @@ function imageURL(value: string): string {
   } catch { return ""; }
 }
 
+type BookIngredient = NonNullable<BookRecipe["ingredients"]>[number];
+
+const FRACTIONS: [number, string][] = [[0.25, "¼"], [1 / 3, "⅓"], [0.5, "½"], [2 / 3, "⅔"], [0.75, "¾"]];
+const METRIC_UNIT = /^(mg|g|gr|gramm?|grams?|ml|cl)\.?$/i;
+const PIECE_UNIT = /^(stück|stücke|stk|st|pieces?|pcs?)\.?$/i;
+// "1 Stück Ingwer" is not "1 Ingwer": keep the unit for food that is cut from a larger piece.
+const CUT_FOOD = /ingwer|ginger|kurkuma|turmeric|meerrettich|horseradish|butter|schokolade|chocolate|käse|cheese|parmesan|speck|bacon|schinken|\bham\b|fleisch|meat|filet|fillet|fisch|\bfish|lachs|salmon|brot|bread|sellerie|celeriac|hefe|yeast|marzipan|kuchen|cake|teig|dough/i;
+
+/** Print "¼ TL" and "1 Eigelb" instead of "0.25 TL" and "1 Stück Eigelb". Stored recipes stay unchanged. */
+export function formatAmount(ingredient: Pick<BookIngredient, "name" | "quantity" | "unit">, locale: "en" | "de" = "en"): string {
+  const unit = ingredient.unit?.trim() || "";
+  if (ingredient.quantity == null) return unit;
+  const quantity = Number(ingredient.quantity);
+  const whole = Math.floor(quantity);
+  const fraction = METRIC_UNIT.test(unit) ? undefined : FRACTIONS.find(([value]) => Math.abs(quantity - whole - value) < 0.006)?.[1];
+  const amount = fraction ? `${whole || ""}${fraction}` : new Intl.NumberFormat(locale === "de" ? "de-DE" : "en-US", { maximumFractionDigits: 3 }).format(quantity);
+  return !unit || (PIECE_UNIT.test(unit) && !CUT_FOOD.test(ingredient.name)) ? amount : `${amount} ${unit}`;
+}
+
+export interface IngredientGroup { title: string; items: { ingredient: BookIngredient; note: string }[]; }
+
+/** Turn a repeated note such as "für den Teig" into one group heading. */
+export function groupIngredients(ingredients: BookIngredient[]): IngredientGroup[] {
+  const parsed = ingredients.map(ingredient => {
+    const parts = (ingredient.notes || "").split(/[,;]/).map(part => part.trim()).filter(Boolean);
+    const index = parts.findIndex(part => part.length <= 40 && /^(für|for|zum|zur|pour|per|para)\s/i.test(part));
+    return { ingredient, purpose: index < 0 ? "" : parts[index], rest: parts.filter((_, i) => i !== index).join(", ") };
+  });
+  const count = new Map<string, number>();
+  for (const { purpose } of parsed) if (purpose) count.set(purpose.toLowerCase(), (count.get(purpose.toLowerCase()) || 0) + 1);
+  if (![...count.values()].some(value => value > 1)) return [{ title: "", items: ingredients.map(ingredient => ({ ingredient, note: ingredient.notes?.trim() || "" })) }];
+  // Ingredients without a purpose come first, so they never appear under another heading.
+  const groups = new Map<string, IngredientGroup>([["", { title: "", items: [] }]]);
+  for (const { ingredient, purpose, rest } of parsed) {
+    const key = purpose.toLowerCase();
+    if (!groups.has(key)) groups.set(key, { title: purpose.charAt(0).toUpperCase() + purpose.slice(1), items: [] });
+    groups.get(key)!.items.push({ ingredient, note: rest });
+  }
+  return [...groups.values()].filter(group => group.items.length);
+}
+
 export function generateRecipeBookHTML(recipes: BookRecipe[], options: BookOptions = {}): string {
   const de = options.locale === "de";
   const t = de ? {
@@ -59,23 +100,26 @@ export function generateRecipeBookHTML(recipes: BookRecipe[], options: BookOptio
     const extra = images.filter(img => img !== hero);
     const ingredients = [...(recipe.ingredients || [])].sort((a, b) => a.order_index - b.order_index);
     const steps = [...(recipe.steps || [])].sort((a, b) => a.step_number - b.step_number);
-    const meta = [
+    const source = recipe.source ? `${t.from} ${recipe.source}` : "";
+    const times = [
       recipe.servings != null ? `${t.serves} ${recipe.servings}` : "",
       recipe.prep_time_minutes != null ? `${t.prep} ${recipe.prep_time_minutes} min` : "",
       recipe.cook_time_minutes != null ? `${t.cook} ${recipe.cook_time_minutes} min` : ""
     ].filter(Boolean);
+    // A single value joins the source line. Only several values get their own ruled line.
+    const byline = [source, ...(times.length === 1 ? times : [])].filter(Boolean);
+    const openingText = `${byline.length ? `<p class="source">${byline.map(escapeHTML).join(" · ")}</p>` : ""}${recipe.description ? `<p class="description">${escapeHTML(recipe.description)}</p>` : ""}${times.length > 1 ? `<p class="meta">${times.map(escapeHTML).join(" &nbsp; · &nbsp; ")}</p>` : ""}`;
+    const groups = groupIngredients(ingredients);
     return `<article class="recipe flowing" data-recipe="${index}">
-      <div class="opening"><div class="opening-text">
+      <div class="opening">
       <header class="recipe-heading" id="recipe-${index}">
         <p class="eyebrow">${escapeHTML(recipe.category?.name || t.collection)}</p>
         <h2>${escapeHTML(recipe.title)}</h2>
-        ${recipe.source ? `<p class="source">${t.from} ${escapeHTML(recipe.source)}</p>` : ""}
       </header>
-      ${recipe.description ? `<p class="description">${escapeHTML(recipe.description)}</p>` : ""}
-      ${meta.length ? `<p class="meta">${meta.map(escapeHTML).join(" &nbsp; · &nbsp; ")}</p>` : ""}
-      </div>${photos !== "none" && hero ? figure(hero.image_url, hero.caption, "hero", recipe.title) : ""}</div>
+      ${openingText ? `<div class="opening-text">${openingText}</div>` : ""}
+      ${photos !== "none" && hero ? figure(hero.image_url, hero.caption, "hero", recipe.title) : ""}</div>
       <div class="recipe-body">
-        ${ingredients.length ? `<section class="ingredients"><h3>${t.ingredients}</h3><ul>${ingredients.map(ing => `<li><span class="amount">${ing.quantity != null ? escapeHTML(new Intl.NumberFormat(de ? "de-DE" : "en-US", { maximumFractionDigits: 3 }).format(ing.quantity)) : ""} ${escapeHTML(ing.unit)}</span> ${escapeHTML(ing.name)}${ing.notes ? `<span class="ingredient-note">${escapeHTML(ing.notes)}</span>` : ""}</li>`).join("")}</ul></section>` : ""}
+        ${ingredients.length ? `<section class="ingredients"><h3>${t.ingredients}</h3><div class="ingredient-groups">${groups.map(group => `<div class="ingredient-group">${group.title ? `<h4>${escapeHTML(group.title)}</h4>` : ""}<ul>${group.items.map(({ ingredient, note }) => `<li><span class="amount">${escapeHTML(formatAmount(ingredient, options.locale))}</span> ${escapeHTML(ingredient.name)}${note ? `<span class="ingredient-note">${note.startsWith("(") ? " " : ", "}${escapeHTML(note)}</span>` : ""}</li>`).join("")}</ul></div>`).join("")}</div></section>` : ""}
         <section class="method"><h3>${t.method}</h3>${steps.map(step => `<div class="step${photos === "all" && step.image_url ? " with-photo" : ""}">${photos === "all" && step.image_url ? figure(step.image_url, null, "process-photo", `${recipe.title} — ${step.step_number}`) : ""}${paragraphs(step.instruction, `<span class="step-number">${step.step_number}.</span> `)}${step.timer_minutes ? `<p class="timer">${step.timer_minutes} min</p>` : ""}</div>`).join("")}</section>
       </div>
       ${recipe.notes ? `<section class="notes"><h3>${t.notes}</h3><p>${escapeHTML(recipe.notes)}</p></section>` : ""}
@@ -93,11 +137,12 @@ ${options.duplex ? "@page:left { margin-left: 16mm; margin-right: 22mm; } @page:
 @page contents { @top-center { content: none; } }
 * { box-sizing: border-box; }
 body { margin: 0; color: #332c27; font: 11pt/1.55 BookSans, sans-serif; }
-h1, h2, h3, p, ul, figure { margin: 0; }
+h1, h2, h3, h4, p, ul, figure { margin: 0; }
 h1, h2, h3 { font-family: BookSerif, Georgia, serif; font-weight: 400; }
 h1 { font-size: 36pt; line-height: 1.22; overflow-wrap: anywhere; }
-h2 { font-size: 27pt; line-height: 1.25; margin: 3mm 0; string-set: recipe-title content(text); overflow-wrap: anywhere; }
-h3 { font-size: 14pt; line-height: 1.4; margin: 0 0 4mm; break-after: avoid; }
+h2 { font-size: 27pt; line-height: 1.25; margin: 3mm 0; string-set: recipe-title content(text); overflow-wrap: anywhere; text-wrap: balance; }
+h3 { font-size: 14pt; line-height: 1.4; margin: 0 0 3mm; break-after: avoid; }
+h4 { font: 600 9.5pt/1.5 BookSans, sans-serif; color: #966448; margin: 0 0 1mm; break-after: avoid; }
 p, li, figcaption { overflow-wrap: anywhere; orphans: 3; widows: 3; }
 p { white-space: pre-line; }
 .cover { page: cover; padding-top: 48mm; text-align: center; }
@@ -113,27 +158,32 @@ p { white-space: pre-line; }
 .toc-page-number { position: absolute; right: 0; top: 0; font-variant-numeric: tabular-nums; }
 .recipe { break-before: page; }
 .opening { break-inside: avoid; }
-.opening.side { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 9mm; align-items: start; }
+/* side: photo beside title and text. under: title across the page, photo beside the text. */
+.opening.side, .opening.under { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr; column-gap: 9mm; align-items: start; }
 .opening.side h2 { font-size: 24pt; }
-.opening.side .meta, .opening-text:last-child .meta { margin-bottom: 0; }
+.opening.side .hero { grid-column: 2; grid-row: 1 / 3; }
+.opening.under .recipe-heading { grid-column: 1 / 3; }
+.opening.under .hero { grid-column: 2; grid-row: 2; }
 .recipe-heading { break-inside: avoid; break-after: avoid; }
 .source { color: #896045; font-size: 10pt; }
-.description { margin: 4mm 0; color: #66594f; }
-.meta { font-size: 9pt; margin: 5mm 0 6mm; padding: 3mm 0; border-top: .2mm solid #d6c7bb; border-bottom: .2mm solid #d6c7bb; break-inside: avoid; }
+.description { margin-top: 3mm; color: #66594f; }
+.meta { font-size: 9pt; margin-top: 5mm; padding: 3mm 0; border-top: .2mm solid #d6c7bb; border-bottom: .2mm solid #d6c7bb; break-inside: avoid; }
 figure { break-inside: avoid; margin-bottom: 6mm; }
 /* runtime.js sets each figure width and image aspect ratio from the real photo. */
 img { display: block; width: 100%; object-fit: contain; }
-.hero { margin: 0 auto; }
-.opening.side .hero { margin: 1.5mm 0 0; }
+.hero { margin: 5mm auto 0; }
+.opening.side .hero, .opening.under .hero { margin: 1.5mm 0 0; }
 figcaption { margin-top: 2mm; font-size: 9pt; color: #77695e; }
 .recipe-body { margin-top: 7mm; }
 .compact .recipe-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr); gap: 9mm; }
 .ingredients { margin-bottom: 7mm; }
 .ingredients ul { list-style: none; padding: 0; }
 .ingredients li { padding: 1.5mm 0; border-bottom: .2mm solid #e9dfd6; break-inside: avoid; }
-.flowing .ingredients ul { columns: 2; column-gap: 9mm; }
+.ingredient-group + .ingredient-group { margin-top: 5mm; }
+.flowing .ingredient-groups { columns: 2; column-gap: 9mm; }
+.flowing .whole-groups .ingredient-group { break-inside: avoid; }
 .amount { font-weight: 600; }
-.ingredient-note { display: block; color: #77695e; font-size: 9pt; }
+.ingredient-note { color: #77695e; }
 .step { break-inside: avoid; margin-bottom: 5mm; }
 .paragraph-piece { break-inside: avoid; }
 .paragraph-continuation { margin-top: 0 !important; }
@@ -153,6 +203,7 @@ figcaption { margin-top: 2mm; font-size: 9pt; color: #77695e; }
 .tight .recipe-body { margin-top: 5mm; }
 .tight .ingredients { margin-bottom: 5mm; }
 .tight .ingredients li { padding: .8mm 0; }
+.tight .ingredient-group + .ingredient-group { margin-top: 3.5mm; }
 .tight .step { margin-bottom: 3.5mm; }
 .tight .notes { margin-top: 5mm; padding-top: 3.5mm; }
 .tight .gallery { margin-top: 6mm; }
@@ -171,11 +222,15 @@ figcaption { margin-top: 2mm; font-size: 9pt; color: #77695e; }
 }
 @media print {
  body { background: white; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
- #book-output { zoom: 1 !important; }
  #source, #preview-status, #measurement { display: none !important; }
  .pagedjs_pages { padding: 0 !important; }
  .pagedjs_page { margin: 0 !important; box-shadow: none !important; }
 }
+</style>
+<style>
+/* Print at full size even when the preview is shrunk. This stays outside book-style because
+   Paged.js rewrites id selectors in the styles it processes, so the rule would never match. */
+@media print { #book-output { transform: none !important; width: auto !important; height: auto !important; margin: 0 !important; } }
 </style>
 <script>window.PagedConfig = { auto: false };</script>
 <script defer src="/recipe-book/paged.polyfill.js"></script>
